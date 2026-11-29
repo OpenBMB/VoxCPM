@@ -367,6 +367,44 @@ def test_design_writes_timestamp_json_when_requested(monkeypatch, tmp_path):
     assert timestamp_calls[0]["level"] == "word"
 
 
+@pytest.mark.parametrize("alias", ["same", "relative", "hardlink"])
+def test_single_command_rejects_timestamp_output_aliasing_audio(monkeypatch, tmp_path, capsys, alias):
+    monkeypatch.chdir(tmp_path)
+    output = tmp_path / "out.wav"
+    output.write_bytes(b"existing audio")
+    timestamp_output = output
+    if alias == "relative":
+        timestamp_output = Path(output.name)
+    elif alias == "hardlink":
+        timestamp_output = tmp_path / "out.json"
+        timestamp_output.hardlink_to(output)
+
+    model = DummyModel()
+    monkeypatch.setattr(cli, "load_model", lambda args: model)
+    monkeypatch.setattr(cli, "align_audio_file", lambda **kwargs: {})
+    monkeypatch.setitem(sys.modules, "soundfile", types.SimpleNamespace(write=lambda *args: None))
+
+    with pytest.raises(SystemExit) as exc:
+        run_main(
+            monkeypatch,
+            [
+                "design",
+                "--text",
+                "hello",
+                "--output",
+                str(output),
+                "--timestamps",
+                "--timestamp-output",
+                str(timestamp_output),
+            ],
+        )
+
+    assert exc.value.code == 2
+    assert "--timestamp-output must use a different file from --output" in capsys.readouterr().err
+    assert output.read_bytes() == b"existing audio"
+    assert model.calls == []
+
+
 def test_timestamp_alignment_failure_warns_by_default(monkeypatch, tmp_path, capsys):
     dummy_model = DummyModel()
 
