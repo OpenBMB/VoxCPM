@@ -232,6 +232,13 @@ def load_model(args):
 def _run_single(args, parser, *, text: str, output: str, prompt_text: str | None):
     output_path = validate_output_path(output)
 
+    if args.timestamps:
+        timestamp_path = Path(args.timestamp_output) if args.timestamp_output else default_timestamp_path(output_path)
+        if timestamp_path.resolve() == output_path.resolve() or (
+            timestamp_path.exists() and output_path.exists() and timestamp_path.samefile(output_path)
+        ):
+            parser.error("--timestamp-output must use a different file from --output.")
+
     if args.prompt_audio:
         require_file_exists(args.prompt_audio, parser, "prompt audio file")
     if args.reference_audio:
