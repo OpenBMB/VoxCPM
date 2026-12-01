@@ -169,6 +169,7 @@ def validate_manifest(
             audio_path = audio_path.get("path", "")
 
         if isinstance(audio_path, str) and audio_path:
+            audio_path = os.path.expanduser(audio_path)
             # Resolve relative paths against manifest directory
             if not os.path.isabs(audio_path):
                 audio_path = str(manifest_dir / audio_path)
@@ -197,6 +198,7 @@ def validate_manifest(
             if isinstance(ref_path, dict):
                 ref_path = ref_path.get("path", "")
             if isinstance(ref_path, str) and ref_path:
+                ref_path = os.path.expanduser(ref_path)
                 if not os.path.isabs(ref_path):
                     ref_path = str(manifest_dir / ref_path)
                 if os.path.isfile(ref_path):

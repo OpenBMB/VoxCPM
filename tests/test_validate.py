@@ -150,6 +150,25 @@ class TestValidateManifest:
         assert result.valid_samples == 1
         assert result.is_valid
 
+    @pytest.mark.parametrize(("column", "reference_count"), [("audio", 0), ("ref_audio", 1)])
+    def test_home_relative_audio_paths(self, tmp_dir, monkeypatch, column, reference_count):
+        home = tmp_dir / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+
+        audio = home / "audio.wav"
+        _create_wav(audio)
+        manifest = tmp_dir / "home_paths.jsonl"
+        entry = {"text": "hello", "audio": str(audio)}
+        entry[column] = "~/audio.wav"
+        _write_manifest(manifest, [entry])
+
+        result = validate_manifest(str(manifest))
+
+        assert result.is_valid
+        assert result.has_ref_audio == reference_count
+
     def test_max_samples_limit(self, tmp_dir):
         audio = tmp_dir / "audio.wav"
         _create_wav(audio)
