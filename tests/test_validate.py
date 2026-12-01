@@ -22,7 +22,7 @@ training_pkg = types.ModuleType("voxcpm.training")
 training_pkg.__path__ = [str(ROOT / "src" / "voxcpm" / "training")]
 sys.modules.setdefault("voxcpm.training", training_pkg)
 
-from voxcpm.training.validate import ValidationResult, validate_manifest
+from voxcpm.training.validate import ValidationResult, print_validation_report, validate_manifest
 
 
 @pytest.fixture
@@ -60,6 +60,19 @@ def _write_manifest(path: Path, entries: list[dict]):
     with open(path, "w", encoding="utf-8") as f:
         for entry in entries:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+@pytest.mark.parametrize(("durations", "expected"), [([3.0, 1.0], 2.0), ([9.0, 1.0, 5.0], 5.0)])
+def test_validation_report_prints_audio_duration_median(capsys, durations, expected):
+    result = ValidationResult(
+        total_samples=len(durations),
+        valid_samples=len(durations),
+        audio_durations=durations,
+    )
+
+    print_validation_report(result, "train.jsonl")
+
+    assert f"    Median   : {expected:.2f}s" in capsys.readouterr().err.splitlines()
 
 
 class TestValidateManifest:

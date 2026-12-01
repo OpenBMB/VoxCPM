@@ -10,6 +10,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from statistics import median
 from typing import List, Optional
 
 
@@ -237,20 +238,19 @@ def print_validation_report(result: ValidationResult, manifest_path: str) -> Non
 
     # Audio duration statistics
     if result.audio_durations:
-        durations = sorted(result.audio_durations)
-        total_hrs = sum(durations) / 3600
+        durations = result.audio_durations
+        total_duration = sum(durations)
         print(f"\n  Audio Duration Statistics:", file=sys.stderr)
-        print(f"    Total    : {total_hrs:.2f} hours", file=sys.stderr)
+        print(f"    Total    : {total_duration / 3600:.2f} hours", file=sys.stderr)
         print(
-            f"    Range    : {durations[0]:.2f}s — {durations[-1]:.1f}s",
+            f"    Range    : {min(durations):.2f}s — {max(durations):.1f}s",
             file=sys.stderr,
         )
         print(
-            f"    Mean     : {sum(durations) / len(durations):.2f}s",
+            f"    Mean     : {total_duration / len(durations):.2f}s",
             file=sys.stderr,
         )
-        median_idx = len(durations) // 2
-        print(f"    Median   : {durations[median_idx]:.2f}s", file=sys.stderr)
+        print(f"    Median   : {median(durations):.2f}s", file=sys.stderr)
 
     # Text length statistics
     if result.text_lengths:
