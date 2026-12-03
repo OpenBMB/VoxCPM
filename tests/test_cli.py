@@ -323,7 +323,8 @@ def test_batch_subcommand_applies_control(monkeypatch, tmp_path):
     ]
 
 
-def test_design_writes_timestamp_json_when_requested(monkeypatch, tmp_path):
+@pytest.mark.parametrize("control", [[], ["--control", "calm narrator"]])
+def test_design_writes_timestamp_json_when_requested(monkeypatch, tmp_path, control):
     dummy_model = DummyModel()
     timestamp_calls = []
 
@@ -355,6 +356,7 @@ def test_design_writes_timestamp_json_when_requested(monkeypatch, tmp_path):
             "--timestamps",
             "--timestamp-language",
             "en",
+            *control,
         ],
     )
 
@@ -363,6 +365,7 @@ def test_design_writes_timestamp_json_when_requested(monkeypatch, tmp_path):
     assert payload["audio_path"] == str(output)
     assert payload["text"] == "hello"
     assert payload["items"][0]["text"] == "hello"
+    assert timestamp_calls[0]["text"] == "hello"
     assert timestamp_calls[0]["language"] == "en"
     assert timestamp_calls[0]["level"] == "word"
 
@@ -448,6 +451,8 @@ def test_batch_writes_one_timestamp_json_per_output(monkeypatch, tmp_path):
             "--output-dir",
             str(output_dir),
             "--timestamps",
+            "--control",
+            "calm narrator",
         ],
     )
 
@@ -455,6 +460,7 @@ def test_batch_writes_one_timestamp_json_per_output(monkeypatch, tmp_path):
     second = json.loads((output_dir / "output_002.timestamps.json").read_text(encoding="utf-8"))
     assert first["text"] == "hello"
     assert second["text"] == "world"
+    assert [call["text"] for call in dummy_model.calls] == ["(calm narrator)hello", "(calm narrator)world"]
 
 
 def test_legacy_clone_with_prompt_file_still_works(monkeypatch, tmp_path, capsys):
