@@ -240,7 +240,7 @@ def _run_single(args, parser, *, text: str, output: str, prompt_text: str | None
     model = load_model(args)
 
     audio_array = model.generate(
-        text=text,
+        text=build_final_text(text, args.control),
         prompt_wav_path=args.prompt_audio,
         prompt_text=prompt_text,
         reference_wav_path=args.reference_audio,
@@ -267,14 +267,12 @@ def _run_single(args, parser, *, text: str, output: str, prompt_text: str | None
 
 def cmd_design(args, parser):
     validate_design_args(args, parser)
-    final_text = build_final_text(args.text, args.control)
-    return _run_single(args, parser, text=final_text, output=args.output, prompt_text=None)
+    return _run_single(args, parser, text=args.text, output=args.output, prompt_text=None)
 
 
 def cmd_clone(args, parser):
     prompt_text = validate_clone_args(args, parser)
-    final_text = build_final_text(args.text, args.control)
-    return _run_single(args, parser, text=final_text, output=args.output, prompt_text=prompt_text)
+    return _run_single(args, parser, text=args.text, output=args.output, prompt_text=prompt_text)
 
 
 def cmd_validate(args, parser):
@@ -323,9 +321,8 @@ def cmd_batch(args, parser):
 
     for i, text in enumerate(texts, 1):
         try:
-            final_text = build_final_text(text, args.control)
             audio_array = model.generate(
-                text=final_text,
+                text=build_final_text(text, args.control),
                 prompt_wav_path=prompt_audio_path,
                 prompt_text=prompt_text,
                 reference_wav_path=reference_audio_path,
@@ -343,7 +340,7 @@ def cmd_batch(args, parser):
             print(f"Saved: {output_file} ({duration:.2f}s)", file=sys.stderr)
             maybe_write_timestamps(
                 args,
-                text=final_text,
+                text=text,
                 audio_path=output_file,
                 sample_rate=model.tts_model.sample_rate,
             )
