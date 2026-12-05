@@ -186,7 +186,7 @@ wav = model.generate(
     text="This is an ultimate cloning demonstration using VoxCPM2.",
     prompt_wav_path="path/to/voice.wav",
     prompt_text="The transcript of the reference audio.",
-    reference_wav_path="path/to/voice.wav", # optional, for better simliarity 
+    reference_wav_path="path/to/voice.wav", # optional, for better similarity 
 )
 sf.write("hifi_clone.wav", wav, model.tts_model.sample_rate)
 ```
@@ -233,7 +233,7 @@ voxcpm clone \
   --text "This is a voice cloning demo." \
   --prompt-audio path/to/voice.wav \
   --prompt-text "reference transcript" \
-  --reference-audio path/to/voice.wav \ # optional, for better simliarity
+  --reference-audio path/to/voice.wav \ # optional, for better similarity
   --output out.wav
 
 # Batch processing
