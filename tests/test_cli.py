@@ -734,3 +734,76 @@ def test_batch_subcommand_passes_seed(monkeypatch, tmp_path):
     assert len(dummy_model.calls) == 2
     assert dummy_model.calls[0]["seed"] == 999
     assert dummy_model.calls[1]["seed"] == 999
+
+
+def test_version_command_prints_installed_version(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.3")
+    run_main(monkeypatch, ["version"])
+    assert capsys.readouterr().out.strip() == "voxcpm 2.0.3"
+
+
+def test_version_check_json(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.2")
+    monkeypatch.setattr(
+        cli,
+        "check_for_updates",
+        lambda: {
+            "installed": "2.0.2",
+            "latest": "2.0.3",
+            "status": "outdated",
+            "update_available": True,
+        },
+    )
+    run_main(monkeypatch, ["version", "--check", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["latest"] == "2.0.3"
+    assert payload["update_available"] is True
+
+
+def test_version_check_reports_newer_release(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.2")
+    monkeypatch.setattr(
+        cli,
+        "check_for_updates",
+        lambda: {
+            "installed": "2.0.2",
+            "latest": "2.0.3",
+            "status": "outdated",
+            "update_available": True,
+        },
+    )
+    run_main(monkeypatch, ["version", "--check"])
+    out = capsys.readouterr().out
+    assert "voxcpm 2.0.2" in out
+    assert "Latest release on PyPI: 2.0.3" in out
+    assert "pip install -U voxcpm" in out
+
+
+def test_version_check_unknown_install_is_not_development(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "unknown")
+    monkeypatch.setattr(
+        cli,
+        "check_for_updates",
+        lambda: {
+            "installed": "unknown",
+            "latest": "2.0.3",
+            "status": "unknown",
+            "update_available": False,
+        },
+    )
+    run_main(monkeypatch, ["version", "--check"])
+    out = capsys.readouterr().out
+    assert "Could not compare the installed and latest versions" in out
+    assert "development" not in out
+
+
+def test_version_check_failure_returns_nonzero(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.3")
+
+    def fail():
+        raise cli.UpdateCheckError("offline")
+
+    monkeypatch.setattr(cli, "check_for_updates", fail)
+    monkeypatch.setattr(sys, "argv", ["voxcpm", "version", "--check"])
+    assert cli.main() == 1
+    assert "Update check failed" in capsys.readouterr().err
