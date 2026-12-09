@@ -31,6 +31,7 @@ from voxcpm.version_check import (  # noqa: E402
     fetch_latest_version,
     get_installed_version,
     is_development_version,
+    is_unknown_version,
     normalize_version,
 )
 
@@ -56,7 +57,7 @@ def test_normalize_version():
 
 @pytest.mark.parametrize(
     "value",
-    ["0.0.post1+g4b8dd4440", "2.0.3+local", "2.0.0.dev1", "unknown", ""],
+    ["0.0.post1+g4b8dd4440", "2.0.3+local", "2.0.0.dev1"],
 )
 def test_development_versions(value):
     assert is_development_version(value)
@@ -67,12 +68,22 @@ def test_release_versions_are_not_development(value):
     assert not is_development_version(value)
 
 
+@pytest.mark.parametrize("value", ["", "  ", "unknown", "UNKNOWN", "vUnknown"])
+def test_unknown_versions(value):
+    assert is_unknown_version(value)
+    assert not is_development_version(value)
+
+
 def test_compare_versions():
     assert compare_versions("2.0.2", "2.0.3") == STATUS_OUTDATED
     assert compare_versions("2.0.3", "2.0.3") == STATUS_UP_TO_DATE
     assert compare_versions("2.0.4", "2.0.3") == STATUS_AHEAD
     assert compare_versions("0.0.post1+g4b8dd4440", "2.0.3") == STATUS_DEVELOPMENT
     assert compare_versions("not-a-version", "2.0.3") == STATUS_UNKNOWN
+    # A missing installed version is unknown, not a development build.
+    assert compare_versions("unknown", "2.0.3") == STATUS_UNKNOWN
+    assert compare_versions("", "2.0.3") == STATUS_UNKNOWN
+    assert compare_versions("2.0.3", "not-a-version") == STATUS_UNKNOWN
 
 
 def test_get_installed_version(monkeypatch):
@@ -162,4 +173,12 @@ def test_check_for_updates_development_build(monkeypatch):
     monkeypatch.setattr(version_check, "fetch_latest_version", lambda timeout=5.0: "2.0.3")
     result = check_for_updates()
     assert result["status"] == STATUS_DEVELOPMENT
+    assert result["update_available"] is False
+
+
+def test_check_for_updates_unknown_install(monkeypatch):
+    monkeypatch.setattr(version_check, "get_installed_version", lambda: "unknown")
+    monkeypatch.setattr(version_check, "fetch_latest_version", lambda timeout=5.0: "2.0.3")
+    result = check_for_updates()
+    assert result["status"] == STATUS_UNKNOWN
     assert result["update_available"] is False

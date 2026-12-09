@@ -40,13 +40,18 @@ def normalize_version(value: str) -> str:
     return (value or "").strip().lstrip("vV")
 
 
+def is_unknown_version(value: str) -> bool:
+    """Return True when the version string is empty or literally ``"unknown"``."""
+    normalized = normalize_version(value).lower()
+    return not normalized or normalized == "unknown"
+
+
 def is_development_version(value: str) -> bool:
     """Return True for local/dev builds that cannot be compared to a release."""
-    normalized = normalize_version(value).lower()
-    if not normalized or normalized == "unknown":
-        return True
+    if is_unknown_version(value):
+        return False
     try:
-        parsed = Version(normalized)
+        parsed = Version(normalize_version(value))
     except InvalidVersion:
         return False
     return parsed.is_devrelease or parsed.local is not None
@@ -56,6 +61,8 @@ def compare_versions(installed: str, latest: str) -> str:
     """Compare two versions and return one of the ``STATUS_*`` constants."""
     installed = normalize_version(installed)
     latest = normalize_version(latest)
+    if is_unknown_version(installed):
+        return STATUS_UNKNOWN
     if is_development_version(installed):
         return STATUS_DEVELOPMENT
     try:
