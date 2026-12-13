@@ -31,6 +31,7 @@ from einops import rearrange
 from pydantic import BaseModel
 
 try:
+    from safetensors import safe_open
     from safetensors.torch import load_file
 
     SAFETENSORS_AVAILABLE = True
@@ -1162,7 +1163,21 @@ class VoxCPM2Model(nn.Module):
             raise FileNotFoundError(
                 f"AudioVAE checkpoint not found. Expected either {audiovae_safetensors_path} or {audiovae_pth_path}"
             )
-        model = cls(config, tokenizer, audio_vae, lora_config, device=device)
+        if training:
+            model = cls(config, tokenizer, audio_vae, lora_config, device=device)
+        else:
+            # Build the LM directly on the runtime device in the runtime dtype.
+            # Building it on the CPU in float32 first needs ~9 GB of host RAM for
+            # the 2B model before any weight is loaded (see #261).
+            runtime_device = resolve_runtime_device(device, config.device)
+            runtime_dtype = get_dtype(pick_runtime_dtype(runtime_device, config.dtype))
+            default_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(runtime_dtype)
+            try:
+                with torch.device(runtime_device):
+                    model = cls(config, tokenizer, audio_vae, lora_config, device=device)
+            finally:
+                torch.set_default_dtype(default_dtype)
         if not training:
             lm_dtype = get_dtype(model.config.dtype)
             model = model.to(lm_dtype)
@@ -1182,7 +1197,12 @@ class VoxCPM2Model(nn.Module):
 
         if os.path.exists(safetensors_path) and SAFETENSORS_AVAILABLE:
             print(f"Loading model from safetensors: {safetensors_path}", file=sys.stderr)
-            model_state_dict = load_file(safetensors_path)
+            # Copy one tensor at a time so the full state dict never sits in host RAM
+            # next to the model (see #261).
+            with safe_open(safetensors_path, framework="pt", device="cpu") as f:
+                for key in f.keys():
+                    model.load_state_dict({key: f.get_tensor(key)}, strict=False)
+            model_state_dict = {}
         elif os.path.exists(pytorch_model_path):
             print(f"Loading model from pytorch_model.bin: {pytorch_model_path}", file=sys.stderr)
             checkpoint = torch.load(
