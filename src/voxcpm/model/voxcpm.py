@@ -60,7 +60,7 @@ class VoxCPMEncoderConfig(BaseModel):
     ffn_dim: int = 4096
     num_heads: int = 16
     num_layers: int = 4
-    kv_channels: int = None
+    kv_channels: Optional[int] = None
 
 
 class VoxCPMDitConfig(BaseModel):
@@ -68,7 +68,7 @@ class VoxCPMDitConfig(BaseModel):
     ffn_dim: int = 4096
     num_heads: int = 16
     num_layers: int = 4
-    kv_channels: int = None
+    kv_channels: Optional[int] = None
 
     cfm_config: CfmConfig
 
@@ -116,7 +116,7 @@ class VoxCPMModel(nn.Module):
         config: VoxCPMConfig,
         tokenizer: LlamaTokenizerFast,
         audio_vae: AudioVAE,
-        lora_config: LoRAConfig = None,
+        lora_config: Optional[LoRAConfig] = None,
         device: str | None = None,
     ):
         super().__init__()
@@ -884,7 +884,7 @@ class VoxCPMModel(nn.Module):
         optimize: bool = True,
         training: bool = False,
         device: str | None = None,
-        lora_config: LoRAConfig = None,
+        lora_config: Optional[LoRAConfig] = None,
     ):
         with open(os.path.join(path, "config.json"), "r", encoding="utf-8") as _cfg_f:
             config = VoxCPMConfig.model_validate_json(_cfg_f.read())
@@ -962,7 +962,7 @@ class VoxCPMModel(nn.Module):
             if isinstance(module, LoRALinear):
                 yield module
 
-    def load_lora_weights(self, lora_path: str, device: str = None):
+    def load_lora_weights(self, lora_path: str, device: Optional[str] = None):
         """
         Load LoRA weights from file, supports calling after torch.compile.
         Uses named_parameters() to handle compile's _orig_mod wrapper.
