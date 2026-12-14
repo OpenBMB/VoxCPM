@@ -44,6 +44,8 @@ VOLUME ["/app/models", "/app/lora", "/app/output", "/app/data"]
 EXPOSE 7860
 
 # Environment variables for configuration
+# Bind to all container interfaces so Docker can forward published ports to the WebUI.
+ENV GRADIO_SERVER_NAME=0.0.0.0
 ENV GRADIO_SERVER_PORT=7860
 ENV GRADIO_ROOT_PATH=""
 ENV HF_HOME=/app/models
