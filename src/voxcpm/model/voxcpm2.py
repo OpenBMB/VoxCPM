@@ -103,7 +103,7 @@ class VoxCPMEncoderConfig(BaseModel):
     ffn_dim: int = 4096
     num_heads: int = 16
     num_layers: int = 4
-    kv_channels: int = None
+    kv_channels: Optional[int] = None
 
 
 class VoxCPMDitConfig(BaseModel):
@@ -111,7 +111,7 @@ class VoxCPMDitConfig(BaseModel):
     ffn_dim: int = 4096
     num_heads: int = 16
     num_layers: int = 4
-    kv_channels: int = None
+    kv_channels: Optional[int] = None
     dit_mean_mode: bool = False
 
     cfm_config: CfmConfig
@@ -160,7 +160,7 @@ class VoxCPM2Model(nn.Module):
         config: VoxCPMConfig,
         tokenizer: LlamaTokenizerFast,
         audio_vae: AudioVAEV2,
-        lora_config: LoRAConfig = None,
+        lora_config: Optional[LoRAConfig] = None,
         device: str | None = None,
     ):
         super().__init__()
@@ -694,9 +694,9 @@ class VoxCPM2Model(nn.Module):
     @torch.inference_mode()
     def build_prompt_cache(
         self,
-        prompt_text: str = None,
-        prompt_wav_path: str = None,
-        reference_wav_path: str = None,
+        prompt_text: Optional[str] = None,
+        prompt_wav_path: Optional[str] = None,
+        reference_wav_path: Optional[str] = None,
         trim_silence_vad: bool = False,
     ):
         """
@@ -1137,7 +1137,7 @@ class VoxCPM2Model(nn.Module):
         optimize: bool = True,
         training: bool = False,
         device: str | None = None,
-        lora_config: LoRAConfig = None,
+        lora_config: Optional[LoRAConfig] = None,
     ):
         with open(os.path.join(path, "config.json"), "r", encoding="utf-8") as _cfg_f:
             config = VoxCPMConfig.model_validate_json(_cfg_f.read())
@@ -1215,7 +1215,7 @@ class VoxCPM2Model(nn.Module):
             if isinstance(module, LoRALinear):
                 yield module
 
-    def load_lora_weights(self, lora_path: str, device: str = None):
+    def load_lora_weights(self, lora_path: str, device: Optional[str] = None):
         """
         Load LoRA weights from file, supports calling after torch.compile.
         Uses named_parameters() to handle compile's _orig_mod wrapper.
