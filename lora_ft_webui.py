@@ -1268,10 +1268,64 @@ with gr.Blocks(title="VoxCPM LoRA WebUI", theme=gr.themes.Soft(), css=custom_css
         ],
     )
 
+
+def resolve_host(cli_host: Optional[str], env_host: Optional[str]) -> str:
+    host = (cli_host or "").strip() or (env_host or "").strip() or "127.0.0.1"
+    if host.startswith("[") and host.endswith("]") and ":" in host:
+        return host[1:-1]
+    return host
+
+
+def should_warn_host(host: str) -> bool:
+    import ipaddress
+    import socket
+    import unicodedata
+
+    # Match the resolver's IDNA label separators for the warning only.
+    host = host.replace("\u3002", ".").replace("\uff61", ".")
+    host = resolve_host(unicodedata.normalize("NFKC", host), None)
+    try:
+        host = host.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        # Keep legacy numeric forms available for inet_aton.
+        pass
+
+    try:
+        address = ipaddress.ip_address(host)
+        mapped = address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address) else None
+        return address.is_unspecified or (mapped is not None and mapped.is_unspecified)
+    except ValueError:
+        # Some inet_aton implementations ignore trailing text after whitespace.
+        if any(char.isspace() for char in host):
+            return False
+        try:
+            return socket.inet_aton(host) == b"\x00" * 4
+        except (OSError, ValueError):
+            return False
+
+
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--host",
+        help="Bind address (defaults to GRADIO_SERVER_NAME or 127.0.0.1). "
+             "Binding to all interfaces exposes the unauthenticated training UI to the network.",
+    )
+    args = parser.parse_args()
+    host = resolve_host(args.host, os.environ.get("GRADIO_SERVER_NAME"))
     os.makedirs("lora", exist_ok=True)
     port = int(os.environ.get("GRADIO_SERVER_PORT", "7860"))
     root_path = os.environ.get("GRADIO_ROOT_PATH", "")
 
-    print(f"\U0001f399\ufe0f  VoxCPM Training WebUI: http://0.0.0.0:{port}{root_path}", flush=True)
-    app.queue().launch(server_name="0.0.0.0", server_port=port, root_path=root_path)
+    if should_warn_host(host):
+        print(
+            f"WARNING: Binding to {host} exposes the unauthenticated training UI to the network. "
+            "Anyone who can reach it can start training subprocesses and access file paths on the server.",
+            file=sys.stderr,
+            flush=True,
+        )
+    url_host = f"[{host}]" if ":" in host else host
+    print(f"\U0001f399\ufe0f  VoxCPM Training WebUI: http://{url_host}:{port}{root_path}", flush=True)
+    app.queue().launch(server_name=host, server_port=port, root_path=root_path)
