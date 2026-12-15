@@ -191,6 +191,8 @@ wav = model.generate(
 sf.write("hifi_clone.wav", wav, model.tts_model.sample_rate)
 ```
 
+> **Note:** Parenthesized style instructions (e.g. `(cheerful tone)`) are only interpreted as control instructions in Voice Design and Controllable Voice Cloning. In Ultimate Cloning, the text is treated as a literal continuation of the prompt transcript, so instructions in parentheses will be read aloud as part of the speech. To steer emotion or pace, use Controllable Voice Cloning instead.
+
 **🔄 Streaming API**
 
 ```python
