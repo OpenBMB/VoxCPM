@@ -641,6 +641,7 @@ Full documentation: **[voxcpm.readthedocs.io](https://voxcpm.readthedocs.io/en/l
 | **[ComfyUI-VoxCPMTTS](https://github.com/1038lab/ComfyUI-VoxCPMTTS)**       | ComfyUI TTS extension                                                                            |
 | **[TTS WebUI](https://github.com/rsxdalv/tts_webui_extension.vox_cpm)**     | Browser-based TTS extension                                                                      |
 | **[VoxaDub](https://github.com/kadirb4rut/voxadub)** | Local-first video dubbing: speaker-aware VoxCPM2 dubbing, fully local Hy-MT2 translation, duration-aware synchronization, and experimental Live Dubbing |
+| **[Bellbird](https://github.com/keanji-x/bellbird)** | Offline Android system TTS powered by VoxCPM2, with NPU acceleration on supported Snapdragon devices |
 
 
 > See the full [Ecosystem](https://voxcpm.readthedocs.io/en/latest/) in the docs. Community projects are not officially maintained by OpenBMB. Built something cool? [Open an issue or PR](https://github.com/OpenBMB/VoxCPM/issues) to add it!
