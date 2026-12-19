@@ -115,6 +115,28 @@ def test_reference_duration_is_filled_and_used_for_length(tmp_path):
     assert lengths == [3 + 25 + 13 + 4]
 
 
+def test_empty_reference_in_mixed_manifest_is_treated_as_missing(tmp_path):
+    _write_wav(tmp_path / "audio.wav", 1.0)
+    _write_wav(tmp_path / "ref.wav", 0.5)
+    manifest = tmp_path / "train.jsonl"
+    _write_manifest(
+        manifest,
+        [
+            {"audio": "audio.wav", "text": "first", "ref_audio": "ref.wav"},
+            {"audio": "audio.wav", "text": "second", "ref_audio": "", "ref_duration": 0.5},
+            {"audio": "audio.wav", "text": "third"},
+        ],
+    )
+
+    train_ds, _ = load_audio_text_datasets(str(manifest), prepare_durations=True)
+    train_ds = train_ds.add_column("text_ids", [[1], [2], [3]])
+
+    assert train_ds[0]["ref_audio"]["path"] == str(tmp_path / "ref.wav")
+    assert train_ds[1]["ref_audio"] is None
+    assert train_ds[2]["ref_audio"] is None
+    assert compute_sample_lengths(train_ds, audio_vae_fps=25, patch_size=1) == [43, 28, 28]
+
+
 def test_compute_lengths_rejects_missing_duration():
     ds = Dataset.from_dict(
         {
