@@ -96,13 +96,13 @@ def _prepare_audio_metadata(
     prepare_durations: bool,
 ) -> Dict:
     audio_path = _resolve_audio_path(example.get(audio_column), manifest_dir)
-    ref_audio_path = _resolve_audio_path(example.get(ref_audio_column), manifest_dir)
+    ref_audio_path = _resolve_audio_path(example.get(ref_audio_column), manifest_dir) or None
 
     duration = example.get("duration")
     if prepare_durations and duration is None:
         duration = _read_audio_duration(audio_path, audio_column)
 
-    ref_duration = example.get("ref_duration")
+    ref_duration = example.get("ref_duration") if ref_audio_path else None
     if prepare_durations and ref_audio_path and ref_duration is None:
         ref_duration = _read_audio_duration(ref_audio_path, ref_audio_column)
 
