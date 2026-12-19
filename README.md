@@ -641,6 +641,7 @@ Full documentation: **[voxcpm.readthedocs.io](https://voxcpm.readthedocs.io/en/l
 | **[ComfyUI-VoxCPMTTS](https://github.com/1038lab/ComfyUI-VoxCPMTTS)**       | ComfyUI TTS extension                                                                            |
 | **[TTS WebUI](https://github.com/rsxdalv/tts_webui_extension.vox_cpm)**     | Browser-based TTS extension                                                                      |
 | **[VoxaDub](https://github.com/kadirb4rut/voxadub)** | Local-first video dubbing: speaker-aware VoxCPM2 dubbing, fully local Hy-MT2 translation, duration-aware synchronization, and experimental Live Dubbing |
+| **[localdive](https://github.com/EschatiaLabs/localdive)** | The #1 fully local, free and open source alternative to OpenAI Skydive. Voice assistant for macOS, Windows and Linux with an optional VoxCPM2 engine for multilingual spoken replies and voice cloning |
 
 
 > See the full [Ecosystem](https://voxcpm.readthedocs.io/en/latest/) in the docs. Community projects are not officially maintained by OpenBMB. Built something cool? [Open an issue or PR](https://github.com/OpenBMB/VoxCPM/issues) to add it!
