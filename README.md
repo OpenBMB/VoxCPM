@@ -207,6 +207,32 @@ sf.write("streaming.wav", wav, model.tts_model.sample_rate)
 
 
 
+**Reuse a VoxCPM2 reference across multiple requests**
+
+When generating several clips from one reference, build the prompt cache once
+and pass it to each generation. Enabling `cache_lm_prefix` also reuses the
+language models' state for the isolated reference audio. This uses extra memory
+for as long as you keep the cache.
+
+```python
+tts_model = model.tts_model  # A loaded VoxCPM2 model
+prompt_cache = tts_model.build_prompt_cache(
+    reference_wav_path="path/to/reference.wav",
+    cache_lm_prefix=True,
+)
+
+for text in ("First line.", "Second line."):
+    audio, _, _ = tts_model.generate_with_prompt_cache(
+        target_text=text,
+        prompt_cache=prompt_cache,
+    )
+```
+
+Keep the cache in memory and use it with the same model instance. After updating
+model weights directly, call `tts_model.invalidate_prefix_cache()` and rebuild
+the cache. Setting or resetting LoRA weights invalidates the cached state
+automatically.
+
 ### CLI Usage
 
 ```bash

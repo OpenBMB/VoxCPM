@@ -1,7 +1,7 @@
 from .config import MiniCPM4Config
 import torch
 import torch.nn as nn
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 import math
 from .cache import StaticKVCache
 
@@ -134,6 +134,8 @@ class MiniCPMAttention(nn.Module):
         hidden_states: torch.Tensor,
         position_emb: Tuple[torch.Tensor, torch.Tensor],
         is_causal: bool,
+        past_key_value: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        attn_mask: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
         bsz, q_len, _ = hidden_states.size()
 
@@ -154,21 +156,33 @@ class MiniCPMAttention(nn.Module):
         query_states = query_states.contiguous()
         key_states = key_states.contiguous()
         value_states = value_states.contiguous()
-        attn_output = torch.nn.functional.scaled_dot_product_attention(
-            query_states,
-            key_states,
-            value_states,
-            is_causal=is_causal,
-            enable_gqa=True,
-        )
+        if past_key_value is None:
+            attn_output = torch.nn.functional.scaled_dot_product_attention(
+                query_states,
+                key_states,
+                value_states,
+                is_causal=is_causal,
+                enable_gqa=True,
+            )
+        else:
+            past_key, past_value = past_key_value
+            attn_key_states = torch.cat((past_key, key_states), dim=2).contiguous()
+            attn_value_states = torch.cat((past_value, value_states), dim=2).contiguous()
+            attn_output = torch.nn.functional.scaled_dot_product_attention(
+                query_states,
+                attn_key_states,
+                attn_value_states,
+                attn_mask=attn_mask,
+                enable_gqa=True,
+            )
 
         attn_output = attn_output.transpose(1, 2).contiguous()
         attn_output = attn_output.reshape(bsz, q_len, self.num_heads * self.head_dim)
 
         attn_output = self.o_proj(attn_output)
 
-        past_key_value = (key_states, value_states)
-        return attn_output, past_key_value
+        present_key_value = (key_states, value_states)
+        return attn_output, present_key_value
 
     def forward_step(
         self,
@@ -254,12 +268,16 @@ class MiniCPMDecoderLayer(nn.Module):
         hidden_states: torch.Tensor,
         position_emb: Tuple[torch.Tensor, torch.Tensor],
         is_causal: bool,
+        past_key_value: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
+        attn_mask: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
         """
         Args:
             hidden_states (`torch.FloatTensor`): input to the layer of shape `(batch, seq_len, embed_dim)`
             position_ids (`torch.LongTensor`): position ids of shape `(batch_size, seq_len)`
             is_causal (`bool`): whether the attention mask is causal
+            past_key_value: optional cached `(key, value)` tensors for a causal prefix
+            attn_mask: optional broadcastable mask used when ``past_key_value`` is supplied
         """
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
@@ -268,6 +286,8 @@ class MiniCPMDecoderLayer(nn.Module):
             hidden_states=hidden_states,
             position_emb=position_emb,
             is_causal=is_causal,
+            past_key_value=past_key_value,
+            attn_mask=attn_mask,
         )
 
         if self.use_mup:
@@ -356,17 +376,70 @@ class MiniCPMModel(nn.Module):
         self,
         inputs_embeds: torch.Tensor,
         is_causal: bool = True,
+        past_key_values: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None,
     ) -> Tuple[torch.Tensor, List[Tuple[torch.Tensor, torch.Tensor]]]:
         """
         Args:
             inputs_embeds: Tensor(batch_size, seq_length, hidden_size)
             is_causal: bool, whether the attention mask is causal
+            past_key_values: Optional list of `(key, value)` tensors for a causal prefix.
+                When provided, ``inputs_embeds`` contains only the suffix rows starting at
+                position ``past_length`` and the returned cache contains only the suffix KV states.
         Returns:
             hidden_states: Tensor(batch_size, seq_length, hidden_size)
-            next_decoder_cache: List[(batch_size, num_heads, seq_length, head_dim), (batch_size, num_heads, seq_length, head_dim)]
+            next_decoder_cache: List[(batch_size, num_kv_heads, seq_length, head_dim), (batch_size, num_kv_heads, seq_length, head_dim)]
         """
+        bsz, q_len, _ = inputs_embeds.size()
+        past_length = 0
+        attn_mask = None
+
+        if past_key_values is not None:
+            if not is_causal:
+                raise ValueError("past_key_values is only supported with is_causal=True")
+            if q_len <= 0:
+                raise ValueError("inputs_embeds must contain at least one token when past_key_values is provided")
+            if len(past_key_values) != len(self.layers):
+                raise ValueError(
+                    f"Expected {len(self.layers)} past_key_values layers, got {len(past_key_values)}"
+                )
+            past_length = past_key_values[0][0].size(2)
+            if past_length <= 0:
+                raise ValueError(f"past_key_values length must be positive, got {past_length}")
+            head_dim = (
+                self.config.hidden_size // self.config.num_attention_heads
+                if self.config.kv_channels is None
+                else self.config.kv_channels
+            )
+            expected_shape = (bsz, self.config.num_key_value_heads, past_length, head_dim)
+            for i, (pk, pv) in enumerate(past_key_values):
+                if pk.shape != expected_shape or pv.shape != expected_shape:
+                    raise ValueError(
+                        f"Layer {i} past_key_values shape mismatch: expected {expected_shape}, "
+                        f"got {tuple(pk.shape)} and {tuple(pv.shape)}"
+                    )
+                if pk.device != inputs_embeds.device or pv.device != inputs_embeds.device:
+                    raise ValueError(
+                        f"Layer {i} past_key_values device does not match inputs_embeds device ({inputs_embeds.device})"
+                    )
+                if pk.dtype != inputs_embeds.dtype or pv.dtype != inputs_embeds.dtype:
+                    raise ValueError(
+                        f"Layer {i} past_key_values dtype does not match inputs_embeds dtype ({inputs_embeds.dtype})"
+                    )
+            total_length = past_length + q_len
+            if total_length > self.config.max_position_embeddings:
+                raise ValueError(
+                    f"Sequence length {total_length} exceeds max_position_embeddings {self.config.max_position_embeddings}"
+                )
+            # With q_len != kv_len, SDPA's is_causal=True aligns to the top-left corner
+            # instead of the bottom-right, so build an explicit offset causal mask.
+            q_pos = torch.arange(past_length, total_length, device=inputs_embeds.device).view(1, 1, q_len, 1)
+            k_pos = torch.arange(total_length, device=inputs_embeds.device).view(1, 1, 1, total_length)
+            attn_mask = k_pos <= q_pos
+
         if self.rope_emb is not None:
-            position_ids = torch.arange(0, inputs_embeds.size(1), dtype=torch.long, device=inputs_embeds.device)
+            position_ids = torch.arange(
+                past_length, past_length + q_len, dtype=torch.long, device=inputs_embeds.device
+            )
             position_emb = self.rope_emb(position_ids)
         else:
             position_emb = None
@@ -374,12 +447,14 @@ class MiniCPMModel(nn.Module):
 
         next_decoder_cache = []
 
-        for decoder_layer in self.layers:
-
+        for i, decoder_layer in enumerate(self.layers):
+            past_kv = past_key_values[i] if past_key_values is not None else None
             hidden_states, this_cache = decoder_layer(
                 hidden_states,
                 position_emb,
                 is_causal,
+                past_key_value=past_kv,
+                attn_mask=attn_mask,
             )
             next_decoder_cache.append(this_cache)
         hidden_states = self.norm(hidden_states)

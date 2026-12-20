@@ -18,6 +18,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
+import hashlib
 import os
 import sys
 from typing import Tuple, Union, Generator, List, Optional
@@ -96,6 +97,34 @@ def _trim_audio_silence_vad(
     new_start = max(0, start - max_silence_samples)
     new_end = min(n, end + max_silence_samples)
     return audio[:, new_start:new_end]
+
+
+def _tensor_content_digest(tensor: torch.Tensor) -> str:
+    """Return a content digest so in-place mutations invalidate cached prefix KV states."""
+    raw = tensor.detach().contiguous().cpu().reshape(-1).view(torch.uint8).numpy().tobytes()
+    return hashlib.blake2b(raw, digest_size=16).hexdigest()
+
+
+def _is_valid_kv_list(kv_list, lm: MiniCPMModel, prefix_len: int, device: torch.device, dtype: torch.dtype) -> bool:
+    if not isinstance(kv_list, (list, tuple)) or len(kv_list) != len(lm.layers):
+        return False
+    head_dim = (
+        lm.config.hidden_size // lm.config.num_attention_heads
+        if lm.config.kv_channels is None
+        else lm.config.kv_channels
+    )
+    expected_shape = (1, lm.config.num_key_value_heads, prefix_len, head_dim)
+    for item in kv_list:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return False
+        k, v = item
+        if not isinstance(k, torch.Tensor) or not isinstance(v, torch.Tensor):
+            return False
+        if k.shape != expected_shape or v.shape != expected_shape:
+            return False
+        if k.device != device or v.device != device or k.dtype != dtype or v.dtype != dtype:
+            return False
+    return True
 
 
 class VoxCPMEncoderConfig(BaseModel):
@@ -189,6 +218,7 @@ class VoxCPM2Model(nn.Module):
         self.ref_audio_start_token = 103
         self.ref_audio_end_token = 104
         self.last_successful_seed = None
+        self._prefix_cache_key = object()
 
         # Residual Acoustic LM
         residual_lm_config = config.lm_config.model_copy(deep=True)
@@ -691,6 +721,90 @@ class VoxCPM2Model(nn.Module):
                 decode_audio = decode_audio.squeeze(1).cpu()
             yield decode_audio
 
+    def invalidate_prefix_cache(self) -> None:
+        """Invalidate any previously built LM prefix KV caches for this model."""
+        self._prefix_cache_key = object()
+
+    def _prefix_cache_metadata(self, ref_audio_feat: torch.Tensor) -> dict:
+        scale_emb = self.config.lm_config.scale_emb if self.config.lm_config.use_mup else 1.0
+        return {
+            "prefix_len": int(ref_audio_feat.size(0)) + 2,
+            "ref_feat_shape": tuple(ref_audio_feat.shape),
+            "ref_feat_dtype": str(ref_audio_feat.dtype),
+            "ref_feat_digest": _tensor_content_digest(ref_audio_feat),
+            "model_key": self._prefix_cache_key,
+            "device": str(torch.device(self.device)),
+            "dtype": str(self._dtype()),
+            "use_mup": bool(self.config.lm_config.use_mup),
+            "scale_emb": float(scale_emb),
+        }
+
+    def _build_ref_lm_prefix_cache(self, ref_audio_feat: torch.Tensor) -> dict:
+        """Precompute reusable causal KV states for the isolated [ref_start, ref_audio, ref_end] prefix."""
+        ref_tokens, ref_feats, ref_t_mask, ref_a_mask = self._make_ref_prefix(ref_audio_feat, ref_audio_feat.device)
+        prefix_len = int(ref_tokens.size(0))
+        if (self.base_lm.kv_cache is not None and prefix_len >= self.base_lm.kv_cache.max_length) or (
+            self.residual_lm.kv_cache is not None and prefix_len >= self.residual_lm.kv_cache.max_length
+        ):
+            base_cap = self.base_lm.kv_cache.max_length if self.base_lm.kv_cache is not None else None
+            res_cap = self.residual_lm.kv_cache.max_length if self.residual_lm.kv_cache is not None else None
+            raise ValueError(
+                f"Reference prefix length ({prefix_len}) exceeds or fills KV cache capacity "
+                f"(base={base_cap}, residual={res_cap})."
+            )
+
+        device = torch.device(self.device)
+        dtype = self._dtype()
+        ref_tokens = ref_tokens.unsqueeze(0).to(device=device, dtype=torch.long)
+        ref_feats = ref_feats.unsqueeze(0).to(device=device, dtype=dtype)
+        ref_t_mask = ref_t_mask.unsqueeze(0).to(device=device)
+        ref_a_mask = ref_a_mask.unsqueeze(0).to(device=device)
+
+        prefill_encoder = getattr(self, "_feat_encoder_raw", self.feat_encoder)
+        feat_embed = self.enc_to_lm_proj(prefill_encoder(ref_feats))
+        scale_emb = self.config.lm_config.scale_emb if self.config.lm_config.use_mup else 1.0
+        text_embed = self.base_lm.embed_tokens(ref_tokens) * scale_emb
+        combined_embed = ref_t_mask.unsqueeze(-1) * text_embed + ref_a_mask.unsqueeze(-1) * feat_embed
+
+        enc_outputs, base_kv = self.base_lm(inputs_embeds=combined_embed, is_causal=True)
+        enc_outputs = self.fsq_layer(enc_outputs) * ref_a_mask.unsqueeze(-1) + enc_outputs * ref_t_mask.unsqueeze(-1)
+        residual_inputs = self.fusion_concat_proj(
+            torch.cat((enc_outputs, ref_a_mask.unsqueeze(-1) * feat_embed), dim=-1)
+        )
+        _, residual_kv = self.residual_lm(inputs_embeds=residual_inputs, is_causal=True)
+
+        return {
+            "kind": "ref_prefix_kv_v1",
+            "metadata": self._prefix_cache_metadata(ref_audio_feat),
+            "base_kv": [(k.detach().clone(), v.detach().clone()) for k, v in base_kv],
+            "residual_kv": [(k.detach().clone(), v.detach().clone()) for k, v in residual_kv],
+        }
+
+    def _get_valid_ref_lm_prefix_cache(self, prompt_cache: Optional[dict]) -> Optional[dict]:
+        """Return validated ref LM prefix KV cache or None if absent/stale/invalid."""
+        if self.training or not isinstance(prompt_cache, dict):
+            return None
+        if prompt_cache.get("mode") not in ("reference", "ref_continuation"):
+            return None
+        entry = prompt_cache.get("lm_prefix_cache")
+        ref_audio_feat = prompt_cache.get("ref_audio_feat")
+        if not isinstance(entry, dict) or entry.get("kind") != "ref_prefix_kv_v1":
+            return None
+        if not isinstance(ref_audio_feat, torch.Tensor):
+            return None
+        metadata = entry.get("metadata")
+        if not isinstance(metadata, dict) or metadata != self._prefix_cache_metadata(ref_audio_feat):
+            return None
+
+        prefix_len = metadata["prefix_len"]
+        device = torch.device(self.device)
+        dtype = self._dtype()
+        if not _is_valid_kv_list(entry.get("base_kv"), self.base_lm, prefix_len, device, dtype):
+            return None
+        if not _is_valid_kv_list(entry.get("residual_kv"), self.residual_lm, prefix_len, device, dtype):
+            return None
+        return entry
+
     @torch.inference_mode()
     def build_prompt_cache(
         self,
@@ -698,6 +812,7 @@ class VoxCPM2Model(nn.Module):
         prompt_wav_path: str = None,
         reference_wav_path: str = None,
         trim_silence_vad: bool = False,
+        cache_lm_prefix: bool = False,
     ):
         """
         Build prompt cache for subsequent generation.
@@ -716,6 +831,11 @@ class VoxCPM2Model(nn.Module):
                 (structurally isolated via ref_audio tokens).
             trim_silence_vad: whether to apply VAD-based silence trimming
                 before encoding prompt/reference audio.
+            cache_lm_prefix: opt-in inference caching of causal base/residual LM KV states
+                for the isolated ``[ref_start, ref_audio, ref_end]`` prefix in
+                ``reference`` and ``ref_continuation`` modes. Continuation-only
+                mode is not LM-prefix cached because ``target_text`` precedes
+                ``prompt_audio_feat``.
 
         Returns:
             prompt_cache: dict used by ``_generate_with_prompt_cache``.
@@ -751,6 +871,9 @@ class VoxCPM2Model(nn.Module):
         else:
             cache["mode"] = "continuation"
 
+        if cache_lm_prefix and has_ref and not self.training:
+            cache["lm_prefix_cache"] = self._build_ref_lm_prefix_cache(cache["ref_audio_feat"])
+
         return cache
 
     def merge_prompt_cache(
@@ -779,6 +902,8 @@ class VoxCPM2Model(nn.Module):
         merged = {}
         if "ref_audio_feat" in original_cache:
             merged["ref_audio_feat"] = original_cache["ref_audio_feat"]
+            if "lm_prefix_cache" in original_cache:
+                merged["lm_prefix_cache"] = original_cache["lm_prefix_cache"]
         merged["prompt_text"] = original_cache.get("prompt_text", "") + new_text
         old_feat = original_cache.get("audio_feat", new_audio_feat.new_empty(0, *new_audio_feat.shape[1:]))
         merged["audio_feat"] = torch.cat([old_feat, new_audio_feat], dim=0)
@@ -933,6 +1058,7 @@ class VoxCPM2Model(nn.Module):
         audio_mask = audio_mask.unsqueeze(0).to(self.device)
 
         # run inference
+        lm_prefix_cache = self._get_valid_ref_lm_prefix_cache(prompt_cache)
         target_text_length = len(self.text_tokenizer(target_text))
         retry_badcase_times = 0
         current_seed = materialize_generation_seed(seed)
@@ -952,6 +1078,7 @@ class VoxCPM2Model(nn.Module):
                 cfg_value=cfg_value,
                 streaming=streaming,
                 streaming_prefix_len=streaming_prefix_len,
+                lm_prefix_cache=lm_prefix_cache,
             )
             if streaming:
                 with self.audio_vae.streaming_decode() as vae_dec:
@@ -1007,6 +1134,7 @@ class VoxCPM2Model(nn.Module):
         cfg_value: float = 2.0,
         streaming: bool = False,
         streaming_prefix_len: int = 4,
+        lm_prefix_cache: Optional[dict] = None,
     ) -> Generator[Tuple[torch.Tensor, Union[torch.Tensor, List[torch.Tensor]]], None, None]:
         """Core inference method for audio generation.
 
@@ -1023,6 +1151,9 @@ class VoxCPM2Model(nn.Module):
             inference_timesteps: Number of diffusion steps
             cfg_value: Classifier-free guidance value
             streaming: Whether to yield each step latent feature or just the final result
+            lm_prefix_cache: Optional validated reference prefix KV cache from
+                ``_get_valid_ref_lm_prefix_cache``. When provided, only suffix
+                rows starting after the cached prefix are prefilled.
 
         Returns:
             Generator of Tuple containing:
@@ -1032,16 +1163,11 @@ class VoxCPM2Model(nn.Module):
         B, T, P, D = feat.shape
 
         prefill_encoder = getattr(self, "_feat_encoder_raw", self.feat_encoder)
-        feat_embed = prefill_encoder(feat)  # [b, t, h_feat]
-        feat_embed = self.enc_to_lm_proj(feat_embed)
 
         if self.config.lm_config.use_mup:
             scale_emb = self.config.lm_config.scale_emb
         else:
             scale_emb = 1.0
-
-        text_embed = self.base_lm.embed_tokens(text) * scale_emb
-        combined_embed = text_mask.unsqueeze(-1) * text_embed + feat_mask.unsqueeze(-1) * feat_embed
 
         prefix_feat_cond = feat[:, -1, ...]  # b, p, d
         pred_feat_seq = []  # b, t, p, d
@@ -1061,24 +1187,78 @@ class VoxCPM2Model(nn.Module):
         else:
             pred_feat_seq = []
 
-        enc_outputs, kv_cache_tuple = self.base_lm(
-            inputs_embeds=combined_embed,
-            is_causal=True,
-        )
-        self.base_lm.kv_cache.fill_caches(kv_cache_tuple)
+        if lm_prefix_cache is not None:
+            prefix_len = lm_prefix_cache["metadata"]["prefix_len"]
+            if prefix_len <= 0 or prefix_len >= T:
+                raise ValueError(
+                    f"Cached prefix length ({prefix_len}) must be strictly between 0 and sequence length ({T})."
+                )
+            if T > self.base_lm.kv_cache.max_length or T > self.residual_lm.kv_cache.max_length:
+                raise ValueError(
+                    f"Input sequence needs {T} KV-cache positions, but capacity is "
+                    f"base={self.base_lm.kv_cache.max_length}, residual={self.residual_lm.kv_cache.max_length}."
+                )
 
-        enc_outputs = self.fsq_layer(enc_outputs) * feat_mask.unsqueeze(-1) + enc_outputs * text_mask.unsqueeze(-1)
-        lm_hidden = enc_outputs[:, -1, :]
+            suffix_text = text[:, prefix_len:]
+            suffix_text_mask = text_mask[:, prefix_len:]
+            suffix_feat = feat[:, prefix_len:]
+            suffix_feat_mask = feat_mask[:, prefix_len:]
 
-        residual_enc_inputs = self.fusion_concat_proj(
-            torch.cat((enc_outputs, feat_mask.unsqueeze(-1) * feat_embed), dim=-1)
-        )
-        residual_enc_outputs, residual_kv_cache_tuple = self.residual_lm(
-            inputs_embeds=residual_enc_inputs,
-            is_causal=True,
-        )
-        self.residual_lm.kv_cache.fill_caches(residual_kv_cache_tuple)
-        residual_hidden = residual_enc_outputs[:, -1, :]
+            feat_embed = prefill_encoder(suffix_feat)  # [b, t_suffix, h_feat]
+            feat_embed = self.enc_to_lm_proj(feat_embed)
+            text_embed = self.base_lm.embed_tokens(suffix_text) * scale_emb
+            combined_embed = suffix_text_mask.unsqueeze(-1) * text_embed + suffix_feat_mask.unsqueeze(-1) * feat_embed
+
+            prefix_base_kv = lm_prefix_cache["base_kv"]
+            prefix_residual_kv = lm_prefix_cache["residual_kv"]
+
+            enc_outputs, kv_cache_tuple = self.base_lm(
+                inputs_embeds=combined_embed,
+                is_causal=True,
+                past_key_values=prefix_base_kv,
+            )
+            enc_outputs = (
+                self.fsq_layer(enc_outputs) * suffix_feat_mask.unsqueeze(-1)
+                + enc_outputs * suffix_text_mask.unsqueeze(-1)
+            )
+            lm_hidden = enc_outputs[:, -1, :]
+
+            residual_enc_inputs = self.fusion_concat_proj(
+                torch.cat((enc_outputs, suffix_feat_mask.unsqueeze(-1) * feat_embed), dim=-1)
+            )
+            residual_enc_outputs, residual_kv_cache_tuple = self.residual_lm(
+                inputs_embeds=residual_enc_inputs,
+                is_causal=True,
+                past_key_values=prefix_residual_kv,
+            )
+            self.base_lm.kv_cache.fill_caches_with_prefix(prefix_base_kv, kv_cache_tuple)
+            self.residual_lm.kv_cache.fill_caches_with_prefix(prefix_residual_kv, residual_kv_cache_tuple)
+            residual_hidden = residual_enc_outputs[:, -1, :]
+        else:
+            feat_embed = prefill_encoder(feat)  # [b, t, h_feat]
+            feat_embed = self.enc_to_lm_proj(feat_embed)
+
+            text_embed = self.base_lm.embed_tokens(text) * scale_emb
+            combined_embed = text_mask.unsqueeze(-1) * text_embed + feat_mask.unsqueeze(-1) * feat_embed
+
+            enc_outputs, kv_cache_tuple = self.base_lm(
+                inputs_embeds=combined_embed,
+                is_causal=True,
+            )
+            self.base_lm.kv_cache.fill_caches(kv_cache_tuple)
+
+            enc_outputs = self.fsq_layer(enc_outputs) * feat_mask.unsqueeze(-1) + enc_outputs * text_mask.unsqueeze(-1)
+            lm_hidden = enc_outputs[:, -1, :]
+
+            residual_enc_inputs = self.fusion_concat_proj(
+                torch.cat((enc_outputs, feat_mask.unsqueeze(-1) * feat_embed), dim=-1)
+            )
+            residual_enc_outputs, residual_kv_cache_tuple = self.residual_lm(
+                inputs_embeds=residual_enc_inputs,
+                is_causal=True,
+            )
+            self.residual_lm.kv_cache.fill_caches(residual_kv_cache_tuple)
+            residual_hidden = residual_enc_outputs[:, -1, :]
 
         for i in tqdm(range(max_len)):
             dit_hidden_1 = self.lm_to_dit_proj(lm_hidden)  # [b, h_dit]
@@ -1262,17 +1442,21 @@ class VoxCPM2Model(nn.Module):
             else:
                 skipped_keys.append(key)
 
+        if loaded_keys:
+            self.invalidate_prefix_cache()
         return loaded_keys, skipped_keys
 
     def set_lora_enabled(self, enabled: bool):
         """Enable/disable all LoRA layers."""
         for module in self._iter_lora_modules():
             module.set_enabled(enabled)
+        self.invalidate_prefix_cache()
 
     def reset_lora_weights(self):
         """Reset all LoRA weights (A: kaiming, B: zeros), effectively unloading LoRA."""
         for module in self._iter_lora_modules():
             module.reset_lora_parameters()
+        self.invalidate_prefix_cache()
 
     def get_lora_state_dict(self) -> dict:
         """Get all LoRA parameters (lora_A/lora_B)."""
