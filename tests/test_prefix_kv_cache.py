@@ -71,22 +71,27 @@ def _load_real_modules():
         spec.loader.exec_module(mod)
         return mod
 
+    def has_optional_package(name: str) -> bool:
+        if name in sys.modules:
+            return getattr(sys.modules[name], "__spec__", None) is not None
+        return importlib.util.find_spec(name) is not None
+
     try:
         # Optional third-party stubs only when not installed.
-        if importlib.util.find_spec("einops") is None:
+        if not has_optional_package("einops"):
             einops_stub = types.ModuleType("einops")
             einops_stub.rearrange = _minimal_rearrange
             set_mod("einops", einops_stub)
-        if importlib.util.find_spec("librosa") is None:
+        if not has_optional_package("librosa"):
             librosa_stub = types.ModuleType("librosa")
             librosa_stub.load = lambda path, sr=16000, mono=True: (torch.zeros(sr // 10).numpy(), sr)
             librosa_stub.effects = types.SimpleNamespace(trim=lambda y, **kw: (y, (0, len(y))))
             set_mod("librosa", librosa_stub)
-        if importlib.util.find_spec("tqdm") is None:
+        if not has_optional_package("tqdm"):
             tqdm_stub = types.ModuleType("tqdm")
             tqdm_stub.tqdm = lambda it, *a, **kw: it
             set_mod("tqdm", tqdm_stub)
-        if importlib.util.find_spec("transformers") is None:
+        if not has_optional_package("transformers"):
             tf_stub = types.ModuleType("transformers")
             tf_stub.PreTrainedTokenizer = object
             tf_stub.LlamaTokenizerFast = object
@@ -580,6 +585,11 @@ class TestVoxCPM2RefPrefixCache(unittest.TestCase):
         self.assertNotIn("lm_prefix_cache", default_cache)
         opt_in_cache = model.build_prompt_cache(reference_wav_path="synthetic.wav", cache_lm_prefix=True)
         self.assertIn("lm_prefix_cache", opt_in_cache)
+
+        model.train()
+        training_cache = model.build_prompt_cache(reference_wav_path="synthetic.wav", cache_lm_prefix=True)
+        self.assertNotIn("lm_prefix_cache", training_cache)
+        self.assertIsNone(model._get_valid_ref_lm_prefix_cache(opt_in_cache))
 
     def test_merge_prompt_cache_composes_with_ref_prefix_cache(self):
         model = _make_voxcpm2(self.mods, seed=404, max_length=64)

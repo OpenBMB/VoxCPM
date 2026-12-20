@@ -218,7 +218,7 @@ class VoxCPM2Model(nn.Module):
         self.ref_audio_start_token = 103
         self.ref_audio_end_token = 104
         self.last_successful_seed = None
-        self._prefix_cache_version = 0
+        self._prefix_cache_key = object()
 
         # Residual Acoustic LM
         residual_lm_config = config.lm_config.model_copy(deep=True)
@@ -723,7 +723,7 @@ class VoxCPM2Model(nn.Module):
 
     def invalidate_prefix_cache(self) -> None:
         """Invalidate any previously built LM prefix KV caches for this model."""
-        self._prefix_cache_version += 1
+        self._prefix_cache_key = object()
 
     def _prefix_cache_metadata(self, ref_audio_feat: torch.Tensor) -> dict:
         scale_emb = self.config.lm_config.scale_emb if self.config.lm_config.use_mup else 1.0
@@ -732,11 +732,9 @@ class VoxCPM2Model(nn.Module):
             "ref_feat_shape": tuple(ref_audio_feat.shape),
             "ref_feat_dtype": str(ref_audio_feat.dtype),
             "ref_feat_digest": _tensor_content_digest(ref_audio_feat),
-            "model_id": id(self),
-            "model_version": self._prefix_cache_version,
+            "model_key": self._prefix_cache_key,
             "device": str(torch.device(self.device)),
             "dtype": str(self._dtype()),
-            "training": self.training,
             "use_mup": bool(self.config.lm_config.use_mup),
             "scale_emb": float(scale_emb),
         }
@@ -784,7 +782,7 @@ class VoxCPM2Model(nn.Module):
 
     def _get_valid_ref_lm_prefix_cache(self, prompt_cache: Optional[dict]) -> Optional[dict]:
         """Return validated ref LM prefix KV cache or None if absent/stale/invalid."""
-        if not isinstance(prompt_cache, dict):
+        if self.training or not isinstance(prompt_cache, dict):
             return None
         if prompt_cache.get("mode") not in ("reference", "ref_continuation"):
             return None
@@ -833,7 +831,7 @@ class VoxCPM2Model(nn.Module):
                 (structurally isolated via ref_audio tokens).
             trim_silence_vad: whether to apply VAD-based silence trimming
                 before encoding prompt/reference audio.
-            cache_lm_prefix: opt-in caching of causal base/residual LM KV states
+            cache_lm_prefix: opt-in inference caching of causal base/residual LM KV states
                 for the isolated ``[ref_start, ref_audio, ref_end]`` prefix in
                 ``reference`` and ``ref_continuation`` modes. Continuation-only
                 mode is not LM-prefix cached because ``target_text`` precedes
@@ -873,7 +871,7 @@ class VoxCPM2Model(nn.Module):
         else:
             cache["mode"] = "continuation"
 
-        if cache_lm_prefix and has_ref:
+        if cache_lm_prefix and has_ref and not self.training:
             cache["lm_prefix_cache"] = self._build_ref_lm_prefix_cache(cache["ref_audio_feat"])
 
         return cache
@@ -1444,7 +1442,8 @@ class VoxCPM2Model(nn.Module):
             else:
                 skipped_keys.append(key)
 
-        self.invalidate_prefix_cache()
+        if loaded_keys:
+            self.invalidate_prefix_cache()
         return loaded_keys, skipped_keys
 
     def set_lora_enabled(self, enabled: bool):
