@@ -230,8 +230,8 @@ class VoxCPMModel(nn.Module):
         if disable:
             return self
         try:
-            if self.device != "cuda":
-                raise ValueError("VoxCPMModel can only be optimized on CUDA device")
+            if self.device not in ("cuda", "xpu"):
+                raise ValueError(f"VoxCPMModel can only be optimized on CUDA or XPU device, got {self.device}")
             try:
                 import triton  # noqa: F401
             except ImportError:

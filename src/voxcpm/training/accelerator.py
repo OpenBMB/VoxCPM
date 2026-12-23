@@ -107,6 +107,8 @@ class Accelerator:
     def device(self):
         if torch.cuda.is_available():
             return torch.device("cuda", self.local_rank)
+        if hasattr(torch, "xpu") and torch.xpu.is_available():
+            return torch.device("xpu")
         if torch.backends.mps.is_available():
             return torch.device("mps")
         return torch.device("cpu")
