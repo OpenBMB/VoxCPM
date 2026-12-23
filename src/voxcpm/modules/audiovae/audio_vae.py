@@ -45,8 +45,12 @@ def WNCausalTransposeConv1d(*args, **kwargs):
     return weight_norm(CausalTransposeConv1d(*args, **kwargs))
 
 
+# PyTorch 2.16 removed torch.jit.script
+_script = getattr(torch.jit, "script", lambda fn: fn)
+
+
 # Scripting this brings model speed up 1.4x
-@torch.jit.script
+@_script
 def snake(x, alpha):
     shape = x.shape
     x = x.reshape(shape[0], shape[1], -1)
