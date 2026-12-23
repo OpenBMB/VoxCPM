@@ -72,6 +72,14 @@ Repository = "https://github.com/OpenBMB/VoxCPM.git"
 Documentation = "https://github.com/OpenBMB/VoxCPM#readme"
 "Bug Tracker" = "https://github.com/OpenBMB/VoxCPM/issues"
 
+[tool.uv]
+# Intel XPU: torch/torchaudio/triton-xpu installed manually (not on PyPI).
+# Options:
+#   uv sync --frozen --inexact --no-install-package torch --no-install-package torchaudio
+#   uv run --no-sync app.py --device xpu
+
+[tool.uv.workspace]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["voxcpm*"]

@@ -35,6 +35,8 @@ def apply_generation_seed(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if _has_xpu():
+        torch.xpu.manual_seed_all(seed)
 
 
 def mask_multichar_chinese_tokens(tokenizer: PreTrainedTokenizer):
@@ -159,6 +161,10 @@ def _has_mps() -> bool:
     return hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
 
 
+def _has_xpu() -> bool:
+    return hasattr(torch, "xpu") and torch.xpu.is_available()
+
+
 def pick_runtime_dtype(device: str, configured_dtype: str) -> str:
     """Pick a safe runtime dtype for the resolved device.
 
@@ -170,17 +176,26 @@ def pick_runtime_dtype(device: str, configured_dtype: str) -> str:
     Users can override with ``VOXCPM_MPS_DTYPE`` (e.g. ``bfloat16``) when
     they want to test future MPS improvements.
     """
-    if device != "mps":
+    if device == "mps":
+        override = os.environ.get("VOXCPM_MPS_DTYPE", "").strip().lower()
+        if override:
+            if override not in _VALID_DTYPE_OVERRIDES:
+                raise ValueError(f"VOXCPM_MPS_DTYPE='{override}' is not one of " f"{sorted(_VALID_DTYPE_OVERRIDES)}")
+            return override
+
+        if (configured_dtype or "").lower() in _LOW_PRECISION_DTYPES:
+            return "float32"
         return configured_dtype
 
-    override = os.environ.get("VOXCPM_MPS_DTYPE", "").strip().lower()
-    if override:
-        if override not in _VALID_DTYPE_OVERRIDES:
-            raise ValueError(f"VOXCPM_MPS_DTYPE='{override}' is not one of " f"{sorted(_VALID_DTYPE_OVERRIDES)}")
-        return override
+    if device == "xpu":
+        # XPU supports bf16/fp16; only fallback if explicit override fails
+        override = os.environ.get("VOXCPM_XPU_DTYPE", "").strip().lower()
+        if override:
+            if override not in _VALID_DTYPE_OVERRIDES:
+                raise ValueError(f"VOXCPM_XPU_DTYPE='{override}' is not one of " f"{sorted(_VALID_DTYPE_OVERRIDES)}")
+            return override
+        return configured_dtype
 
-    if (configured_dtype or "").lower() in _LOW_PRECISION_DTYPES:
-        return "float32"
     return configured_dtype
 
 
@@ -190,12 +205,14 @@ def auto_select_device(preferred_device: Optional[str] = "cuda") -> str:
 
     Preference order:
     - if the preferred device is available, use it
-    - otherwise fall back to CUDA -> MPS -> CPU
+    - otherwise fall back to CUDA -> XPU -> MPS -> CPU
     """
     preferred = (preferred_device or "cuda").strip().lower()
 
     if preferred.startswith("cuda") and torch.cuda.is_available():
         return preferred
+    if preferred == "xpu" and _has_xpu():
+        return "xpu"
     if preferred == "mps" and _has_mps():
         return "mps"
     if preferred == "cpu":
@@ -203,6 +220,8 @@ def auto_select_device(preferred_device: Optional[str] = "cuda") -> str:
 
     if torch.cuda.is_available():
         return "cuda"
+    if _has_xpu():
+        return "xpu"
     if _has_mps():
         return "mps"
     return "cpu"
@@ -227,6 +246,12 @@ def resolve_runtime_device(device: Optional[str], configured_device: str = "cuda
                 f"Requested device '{device}', but CUDA is not available. " "Use device='auto' for automatic fallback."
             )
         return explicit
+    if explicit == "xpu":
+        if not _has_xpu():
+            raise ValueError(
+                "Requested device 'xpu', but XPU is not available. " "Use device='auto' for automatic fallback."
+            )
+        return "xpu"
     if explicit == "mps":
         if not _has_mps():
             raise ValueError(
@@ -237,6 +262,6 @@ def resolve_runtime_device(device: Optional[str], configured_device: str = "cuda
         return "cpu"
 
     raise ValueError(
-        f"Unsupported device '{device}'. Supported values are 'auto', 'cpu', 'mps', "
+        f"Unsupported device '{device}'. Supported values are 'auto', 'cpu', 'mps', 'xpu', "
         "'cuda', or indexed CUDA devices like 'cuda:0'."
     )

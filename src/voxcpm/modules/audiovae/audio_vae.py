@@ -46,7 +46,10 @@ def WNCausalTransposeConv1d(*args, **kwargs):
 
 
 # Scripting this brings model speed up 1.4x
-@torch.jit.script
+_jit_script = getattr(torch.jit, "script", lambda fn: fn)
+
+
+@_jit_script
 def snake(x, alpha):
     shape = x.shape
     x = x.reshape(shape[0], shape[1], -1)
