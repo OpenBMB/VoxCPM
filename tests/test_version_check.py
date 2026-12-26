@@ -99,6 +99,12 @@ def test_get_installed_version_from_source_tree(monkeypatch):
     assert get_installed_version() == "unknown"
 
 
+def test_get_installed_version_without_version_metadata(monkeypatch):
+    # importlib.metadata returns None when the distribution metadata has no Version field.
+    monkeypatch.setattr(version_check, "version", lambda name: None)
+    assert get_installed_version() == "unknown"
+
+
 def test_fetch_latest_version(monkeypatch):
     def fake_urlopen(request, timeout):
         assert timeout == 5.0

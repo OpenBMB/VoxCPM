@@ -807,3 +807,17 @@ def test_version_check_failure_returns_nonzero(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["voxcpm", "version", "--check"])
     assert cli.main() == 1
     assert "Update check failed" in capsys.readouterr().err
+
+
+def test_version_check_failure_json_returns_nonzero(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.3")
+
+    def fail():
+        raise cli.UpdateCheckError("offline")
+
+    monkeypatch.setattr(cli, "check_for_updates", fail)
+    monkeypatch.setattr(sys, "argv", ["voxcpm", "version", "--check", "--json"])
+    assert cli.main() == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"installed": "2.0.3", "status": "error", "error": "offline"}
+    assert captured.err == ""

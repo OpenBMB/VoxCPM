@@ -28,11 +28,12 @@ class UpdateCheckError(RuntimeError):
 
 
 def get_installed_version() -> str:
-    """Return the installed ``voxcpm`` version, or ``"unknown"`` from a source tree."""
+    """Return the installed ``voxcpm`` version, or ``"unknown"`` when it cannot be determined."""
     try:
-        return version(PYPI_PROJECT)
+        installed = version(PYPI_PROJECT)
     except PackageNotFoundError:
         return "unknown"
+    return installed or "unknown"
 
 
 def normalize_version(value: str) -> str:
