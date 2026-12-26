@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -740,6 +742,77 @@ def test_version_command_prints_installed_version(monkeypatch, capsys):
     monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.3")
     run_main(monkeypatch, ["version"])
     assert capsys.readouterr().out.strip() == "voxcpm 2.0.3"
+
+
+def run_cli_subprocess(tmp_path, argv):
+    """Run the CLI in a fresh interpreter that refuses to import heavy runtime deps."""
+    dist_info = tmp_path / "voxcpm-9.9.9.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: voxcpm\nVersion: 9.9.9\n",
+        encoding="utf-8",
+    )
+    runner = tmp_path / "run_cli.py"
+    runner.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "from importlib.abc import MetaPathFinder",
+                "",
+                "BLOCKED = {'torch', 'huggingface_hub'}",
+                "",
+                "",
+                "class BlockHeavyImports(MetaPathFinder):",
+                "    def find_spec(self, fullname, path=None, target=None):",
+                "        if fullname.split('.')[0] in BLOCKED:",
+                "            raise ImportError(f'blocked heavy import: {fullname}')",
+                "        return None",
+                "",
+                "",
+                "sys.meta_path.insert(0, BlockHeavyImports())",
+                "",
+                "from voxcpm.cli import main",
+                "",
+                "raise SystemExit(main())",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    pythonpath = [str(tmp_path), str(ROOT / "src")]
+    if env.get("PYTHONPATH"):
+        pythonpath.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    return subprocess.run(
+        [sys.executable, str(runner), *argv],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "argv, expected_stdout",
+    [
+        (["version"], "voxcpm 9.9.9\n"),
+        (["version", "--json"], '{"installed": "9.9.9"}\n'),
+    ],
+)
+def test_version_does_not_import_heavy_runtime_dependencies(tmp_path, argv, expected_stdout):
+    result = run_cli_subprocess(tmp_path, argv)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == expected_stdout
+    assert result.stderr == ""
+
+
+def test_help_does_not_import_heavy_runtime_dependencies(tmp_path):
+    result = run_cli_subprocess(tmp_path, ["--help"])
+    assert result.returncode == 0, result.stderr
+    assert "usage:" in result.stdout
+    assert "version" in result.stdout
+    assert result.stderr == ""
 
 
 def test_version_check_json(monkeypatch, capsys):
