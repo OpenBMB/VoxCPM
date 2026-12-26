@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -734,3 +736,161 @@ def test_batch_subcommand_passes_seed(monkeypatch, tmp_path):
     assert len(dummy_model.calls) == 2
     assert dummy_model.calls[0]["seed"] == 999
     assert dummy_model.calls[1]["seed"] == 999
+
+
+def test_version_command_prints_installed_version(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.3")
+    run_main(monkeypatch, ["version"])
+    assert capsys.readouterr().out.strip() == "voxcpm 2.0.3"
+
+
+def run_cli_subprocess(tmp_path, argv):
+    """Run the CLI in a fresh interpreter that refuses to import heavy runtime deps."""
+    dist_info = tmp_path / "voxcpm-9.9.9.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: voxcpm\nVersion: 9.9.9\n",
+        encoding="utf-8",
+    )
+    runner = tmp_path / "run_cli.py"
+    runner.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "from importlib.abc import MetaPathFinder",
+                "",
+                "BLOCKED = {'torch', 'huggingface_hub'}",
+                "",
+                "",
+                "class BlockHeavyImports(MetaPathFinder):",
+                "    def find_spec(self, fullname, path=None, target=None):",
+                "        if fullname.split('.')[0] in BLOCKED:",
+                "            raise ImportError(f'blocked heavy import: {fullname}')",
+                "        return None",
+                "",
+                "",
+                "sys.meta_path.insert(0, BlockHeavyImports())",
+                "",
+                "from voxcpm.cli import main",
+                "",
+                "raise SystemExit(main())",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    pythonpath = [str(tmp_path), str(ROOT / "src")]
+    if env.get("PYTHONPATH"):
+        pythonpath.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    return subprocess.run(
+        [sys.executable, str(runner), *argv],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "argv, expected_stdout",
+    [
+        (["version"], "voxcpm 9.9.9\n"),
+        (["version", "--json"], '{"installed": "9.9.9"}\n'),
+    ],
+)
+def test_version_does_not_import_heavy_runtime_dependencies(tmp_path, argv, expected_stdout):
+    result = run_cli_subprocess(tmp_path, argv)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == expected_stdout
+    assert result.stderr == ""
+
+
+def test_help_does_not_import_heavy_runtime_dependencies(tmp_path):
+    result = run_cli_subprocess(tmp_path, ["--help"])
+    assert result.returncode == 0, result.stderr
+    assert "usage:" in result.stdout
+    assert "version" in result.stdout
+    assert result.stderr == ""
+
+
+def test_version_check_json(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.2")
+    monkeypatch.setattr(
+        cli,
+        "check_for_updates",
+        lambda: {
+            "installed": "2.0.2",
+            "latest": "2.0.3",
+            "status": "outdated",
+            "update_available": True,
+        },
+    )
+    run_main(monkeypatch, ["version", "--check", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["latest"] == "2.0.3"
+    assert payload["update_available"] is True
+
+
+def test_version_check_reports_newer_release(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.2")
+    monkeypatch.setattr(
+        cli,
+        "check_for_updates",
+        lambda: {
+            "installed": "2.0.2",
+            "latest": "2.0.3",
+            "status": "outdated",
+            "update_available": True,
+        },
+    )
+    run_main(monkeypatch, ["version", "--check"])
+    out = capsys.readouterr().out
+    assert "voxcpm 2.0.2" in out
+    assert "Latest release on PyPI: 2.0.3" in out
+    assert "pip install -U voxcpm" in out
+
+
+def test_version_check_unknown_install_is_not_development(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "unknown")
+    monkeypatch.setattr(
+        cli,
+        "check_for_updates",
+        lambda: {
+            "installed": "unknown",
+            "latest": "2.0.3",
+            "status": "unknown",
+            "update_available": False,
+        },
+    )
+    run_main(monkeypatch, ["version", "--check"])
+    out = capsys.readouterr().out
+    assert "Could not compare the installed and latest versions" in out
+    assert "development" not in out
+
+
+def test_version_check_failure_returns_nonzero(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.3")
+
+    def fail():
+        raise cli.UpdateCheckError("offline")
+
+    monkeypatch.setattr(cli, "check_for_updates", fail)
+    monkeypatch.setattr(sys, "argv", ["voxcpm", "version", "--check"])
+    assert cli.main() == 1
+    assert "Update check failed" in capsys.readouterr().err
+
+
+def test_version_check_failure_json_returns_nonzero(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_installed_version", lambda: "2.0.3")
+
+    def fail():
+        raise cli.UpdateCheckError("offline")
+
+    monkeypatch.setattr(cli, "check_for_updates", fail)
+    monkeypatch.setattr(sys, "argv", ["voxcpm", "version", "--check", "--json"])
+    assert cli.main() == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"installed": "2.0.3", "status": "error", "error": "offline"}
+    assert captured.err == ""
