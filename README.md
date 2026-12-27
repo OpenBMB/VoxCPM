@@ -318,7 +318,7 @@ curl http://localhost:8000/v1/audio/speech \
   --output out.wav
 ```
 
-> Built on the upstream vLLM scheduler, with batched concurrent requests, streaming chunk delivery, and multi-GPU deployment out of the box. See the [VoxCPM2 example](https://github.com/vllm-project/vllm-omni/tree/main/examples/online_serving/voxcpm2) for full deployment recipes.
+> Built on the upstream vLLM scheduler, with batched concurrent requests, streaming chunk delivery, and multi-GPU deployment out of the box. See the VoxCPM2 example for full deployment recipes.
 
 ### 📱 On-Device Inference (llama.cpp-omni)
 
