@@ -320,7 +320,7 @@ curl http://localhost:8000/v1/audio/speech \
   --output out.wav
 ```
 
-> 基于上游 vLLM 调度器构建，开箱即用支持批量并发、流式分块输出和多 GPU 部署。完整示例见 [VoxCPM2 部署样例](https://github.com/vllm-project/vllm-omni/tree/main/examples/online_serving/voxcpm2)。
+> 基于上游 vLLM 调度器构建，开箱即用支持批量并发、流式分块输出和多 GPU 部署。完整示例见 VoxCPM2 部署样例。
 
 ### 📱 端侧推理（llama.cpp-omni）
 
