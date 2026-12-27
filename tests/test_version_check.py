@@ -105,6 +105,21 @@ def test_get_installed_version_without_version_metadata(monkeypatch):
     assert get_installed_version() == "unknown"
 
 
+@pytest.mark.parametrize(
+    "exc",
+    [
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+        PermissionError("metadata is not readable"),
+    ],
+)
+def test_get_installed_version_with_unreadable_metadata(monkeypatch, exc):
+    def unreadable(name):
+        raise exc
+
+    monkeypatch.setattr(version_check, "version", unreadable)
+    assert get_installed_version() == "unknown"
+
+
 def test_fetch_latest_version(monkeypatch):
     def fake_urlopen(request, timeout):
         assert timeout == 5.0

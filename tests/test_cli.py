@@ -744,8 +744,8 @@ def test_version_command_prints_installed_version(monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "voxcpm 2.0.3"
 
 
-def run_cli_subprocess(tmp_path, argv):
-    """Run the CLI in a fresh interpreter that refuses to import heavy runtime deps."""
+def run_cli_subprocess(tmp_path, argv, offline=False):
+    """Run the CLI as __main__ in a fresh interpreter that refuses to import heavy runtime deps."""
     dist_info = tmp_path / "voxcpm-9.9.9.dist-info"
     dist_info.mkdir()
     (dist_info / "METADATA").write_text(
@@ -753,32 +753,37 @@ def run_cli_subprocess(tmp_path, argv):
         encoding="utf-8",
     )
     runner = tmp_path / "run_cli.py"
-    runner.write_text(
-        "\n".join(
-            [
-                "import sys",
-                "from importlib.abc import MetaPathFinder",
-                "",
-                "BLOCKED = {'torch', 'huggingface_hub'}",
-                "",
-                "",
-                "class BlockHeavyImports(MetaPathFinder):",
-                "    def find_spec(self, fullname, path=None, target=None):",
-                "        if fullname.split('.')[0] in BLOCKED:",
-                "            raise ImportError(f'blocked heavy import: {fullname}')",
-                "        return None",
-                "",
-                "",
-                "sys.meta_path.insert(0, BlockHeavyImports())",
-                "",
-                "from voxcpm.cli import main",
-                "",
-                "raise SystemExit(main())",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
+    lines = [
+        "import runpy",
+        "import sys",
+        "from importlib.abc import MetaPathFinder",
+        "",
+        "BLOCKED = {'torch', 'huggingface_hub'}",
+        "",
+        "",
+        "class BlockHeavyImports(MetaPathFinder):",
+        "    def find_spec(self, fullname, path=None, target=None):",
+        "        if fullname.split('.')[0] in BLOCKED:",
+        "            raise ImportError(f'blocked heavy import: {fullname}')",
+        "        return None",
+        "",
+        "",
+        "sys.meta_path.insert(0, BlockHeavyImports())",
+        "sys.argv = ['voxcpm', *sys.argv[1:]]",
+        "",
+    ]
+    if offline:
+        lines += [
+            "import urllib.request",
+            "",
+            "def offline(*args, **kwargs):",
+            "    raise OSError('offline')",
+            "",
+            "urllib.request.urlopen = offline",
+            "",
+        ]
+    lines.append("runpy.run_module('voxcpm.cli', run_name='__main__', alter_sys=True)")
+    runner.write_text("\n".join(lines) + "\n", encoding="utf-8")
     env = os.environ.copy()
     pythonpath = [str(tmp_path), str(ROOT / "src")]
     if env.get("PYTHONPATH"):
@@ -813,6 +818,12 @@ def test_help_does_not_import_heavy_runtime_dependencies(tmp_path):
     assert "usage:" in result.stdout
     assert "version" in result.stdout
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize("argv", [["version"], ["version", "--json"]])
+def test_version_without_check_does_not_use_network(tmp_path, argv):
+    result = run_cli_subprocess(tmp_path, argv, offline=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_version_check_json(monkeypatch, capsys):
@@ -894,3 +905,20 @@ def test_version_check_failure_json_returns_nonzero(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {"installed": "2.0.3", "status": "error", "error": "offline"}
     assert captured.err == ""
+
+
+@pytest.mark.parametrize("argv", [["version", "--check"], ["version", "--check", "--json"]])
+def test_version_check_failure_propagates_exit_code(tmp_path, argv):
+    result = run_cli_subprocess(tmp_path, argv, offline=True)
+    assert result.returncode == 1
+    if "--json" in argv:
+        assert result.stderr == ""
+        assert json.loads(result.stdout) == {
+            "installed": "9.9.9",
+            "status": "error",
+            "error": "could not reach PyPI: offline",
+        }
+    else:
+        assert result.stdout == ""
+        assert "voxcpm 9.9.9" in result.stderr
+        assert "Update check failed: could not reach PyPI: offline" in result.stderr

@@ -33,6 +33,9 @@ def get_installed_version() -> str:
         installed = version(PYPI_PROJECT)
     except PackageNotFoundError:
         return "unknown"
+    except (OSError, ValueError):
+        # Corrupt or unreadable distribution metadata (for example, invalid UTF-8).
+        return "unknown"
     return installed or "unknown"
 
 
