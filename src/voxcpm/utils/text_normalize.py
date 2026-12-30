@@ -78,14 +78,19 @@ def split_paragraph(text: str, tokenize, lang="zh", token_max_n=80, token_min_n=
     utts = []
     for i, c in enumerate(text):
         if c in pounc:
-            if len(text[st:i]) > 0:
+            appended = len(text[st:i]) > 0
+            if appended:
                 utts.append(text[st:i] + c)
-            if i + 1 < len(text) and text[i + 1] in ['"', "”"]:
+            if appended and i + 1 < len(text) and text[i + 1] in ['"', "”"]:
                 tmp = utts.pop(-1)
                 utts.append(tmp + text[i + 1])
                 st = i + 2
             else:
                 st = i + 1
+    # Keep a trailing segment that has no ending punctuation, otherwise
+    # the last part of the text is silently dropped.
+    if st < len(text) and text[st:].strip():
+        utts.append(text[st:])
     if len(utts) == 0:
         if lang == "zh":
             utts.append(text + "。")
@@ -186,3 +191,5 @@ class TextNormalizer:
             text = spell_out_number(text, self.inflect_parser)
         if split is False:
             return text
+        tokenize = self.tokenizer if self.tokenizer is not None else str.split
+        return split_paragraph(text, tokenize=tokenize, lang=lang)
