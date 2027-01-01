@@ -68,6 +68,62 @@ def test_parser_defaults_to_voxcpm2():
     assert args.no_optimize is False
 
 
+@pytest.fixture
+def lora_cli(monkeypatch):
+    class FakeVoxCPM:
+        def __init__(self, **kwargs):
+            self.config = kwargs["lora_config"]
+
+        @classmethod
+        def from_pretrained(cls, **kwargs):
+            return cls(**kwargs)
+
+    monkeypatch.setattr(core_stub, "VoxCPM", FakeVoxCPM)
+    monkeypatch.setitem(sys.modules, "voxcpm.model.voxcpm", types.SimpleNamespace(LoRAConfig=types.SimpleNamespace))
+    return cli._build_parser()
+
+
+@pytest.mark.parametrize(
+    "filename, saved, flags, expected",
+    [
+        (None, {"r": 8, "alpha": 16}, ["--model-path", "local"], (8, 16, 0.0, True, True, False)),
+        (None, {"r": 32, "alpha": 32}, [], (32, 32, 0.0, True, True, False)),
+        (
+            None,
+            {"r": 8, "alpha": 32, "dropout": 0.1, "enable_lm": False},
+            ["--lora-alpha", "16", "--lora-dropout", "0", "--lora-disable-dit", "--lora-enable-proj"],
+            (8, 16, 0.0, False, False, True),
+        ),
+        (None, {"r": 8, "alpha": 32}, ["--lora-r", "32"], (32, 32, 0.0, True, True, False)),
+        (None, {"enable_proj": True}, [], (32, 16, 0.0, True, True, True)),
+        (None, None, [], (32, 16, 0.0, True, True, False)),
+        ("lora_weights.safetensors", {"r": 8}, [], (8, 16, 0.0, True, True, False)),
+        ("lora_weights.ckpt", {"alpha": 32}, [], (32, 32, 0.0, True, True, False)),
+        ("custom.safetensors", {"r": 8}, [], (32, 16, 0.0, True, True, False)),
+    ],
+)
+def test_cli_lora_checkpoint_defaults_and_overrides(lora_cli, tmp_path, filename, saved, flags, expected):
+    path = tmp_path
+    if filename:
+        path = tmp_path / filename
+        path.touch()
+    if saved is not None:
+        (tmp_path / "lora_config.json").write_text(json.dumps({"lora_config": saved}), encoding="utf-8")
+
+    args = lora_cli.parse_args(["design", "--output", "out.wav", "--lora-path", str(path), *flags])
+    cfg = cli.load_model(args).config
+    assert (cfg.r, cfg.alpha, cfg.dropout, cfg.enable_lm, cfg.enable_dit, cfg.enable_proj) == expected
+
+
+@pytest.mark.parametrize("key,value", [("r", 0), ("alpha", 0), ("dropout", -0.1), ("dropout", 1.1)])
+def test_cli_rejects_invalid_saved_lora_ranges(lora_cli, tmp_path, key, value):
+    settings = {"r": 8, "alpha": 16, "enable_lm": True, "enable_dit": True, "enable_proj": False, key: value}
+    (tmp_path / "lora_config.json").write_text(json.dumps({"lora_config": settings}), encoding="utf-8")
+    args = lora_cli.parse_args(["design", "--output", "out.wav", "--lora-path", str(tmp_path)])
+    with pytest.raises(SystemExit, match=f"--lora-{key}"):
+        cli.load_model(args)
+
+
 def test_load_model_respects_no_optimize_for_local_model(monkeypatch):
     calls = {}
 

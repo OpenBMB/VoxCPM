@@ -48,14 +48,19 @@ def validate_ranges(args, parser):
     if not (1 <= args.inference_timesteps <= 100):
         parser.error("--inference-timesteps must be between 1 and 100 (recommended: 4–30)")
 
-    if args.lora_r <= 0:
-        parser.error("--lora-r must be a positive integer")
+    try:
+        _validate_lora_ranges(args.lora_r, args.lora_alpha, args.lora_dropout)
+    except ValueError as exc:
+        parser.error(str(exc))
 
-    if args.lora_alpha <= 0:
-        parser.error("--lora-alpha must be a positive integer")
 
-    if not (0.0 <= args.lora_dropout <= 1.0):
-        parser.error("--lora-dropout must be between 0.0 and 1.0")
+def _validate_lora_ranges(r: int | None, alpha: int | None, dropout: float | None):
+    if r is not None and r <= 0:
+        raise ValueError("--lora-r must be a positive integer")
+    if alpha is not None and alpha <= 0:
+        raise ValueError("--lora-alpha must be a positive integer")
+    if dropout is not None and not (0.0 <= dropout <= 1.0):
+        raise ValueError("--lora-dropout must be between 0.0 and 1.0")
 
 
 def warn_legacy_mode():
@@ -171,14 +176,33 @@ def load_model(args):
     if lora_weights_path:
         from voxcpm.model.voxcpm import LoRAConfig
 
-        lora_config = LoRAConfig(
-            enable_lm=not args.lora_disable_lm,
-            enable_dit=not args.lora_disable_dit,
-            enable_proj=args.lora_enable_proj,
-            r=args.lora_r,
-            alpha=args.lora_alpha,
-            dropout=args.lora_dropout,
-        )
+        checkpoint = Path(lora_weights_path)
+        if checkpoint.is_file() and checkpoint.name in {"lora_weights.safetensors", "lora_weights.ckpt"}:
+            checkpoint = checkpoint.parent
+        config_path = checkpoint / "lora_config.json"
+        defaults = {
+            "enable_lm": True,
+            "enable_dit": True,
+            "enable_proj": False,
+            "r": 32,
+            "alpha": 16,
+            "dropout": 0.0,
+        }
+        overrides = {
+            "enable_lm": False if args.lora_disable_lm else None,
+            "enable_dit": False if args.lora_disable_dit else None,
+            "enable_proj": True if args.lora_enable_proj else None,
+            "r": args.lora_r,
+            "alpha": args.lora_alpha,
+            "dropout": args.lora_dropout,
+        }
+        explicit = {key: value for key, value in overrides.items() if value is not None}
+        try:
+            saved = json.loads(config_path.read_text(encoding="utf-8"))["lora_config"] if config_path.is_file() else {}
+            lora_config = LoRAConfig(**(defaults | saved | explicit))
+            _validate_lora_ranges(lora_config.r, lora_config.alpha, lora_config.dropout)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            sys.exit(f"Failed to load LoRA config from {config_path}: {exc}")
 
         print(
             f"LoRA config: r={lora_config.r}, alpha={lora_config.alpha}, "
@@ -473,19 +497,24 @@ def _add_model_args(parser):
 
 
 def _add_lora_args(parser):
-    parser.add_argument("--lora-path", type=str, help="Path to LoRA weights")
-    parser.add_argument("--lora-r", type=int, default=32, help="LoRA rank (positive int, default: 32)")
+    parser.add_argument(
+        "--lora-path",
+        type=str,
+        help=(
+            "LoRA weights file or directory. Checkpoint directories, lora_weights.safetensors and "
+            "lora_weights.ckpt use lora_config.json when present. Explicit flags override saved settings."
+        ),
+    )
+    parser.add_argument("--lora-r", type=int, help="LoRA rank (positive int, fallback: 32)")
     parser.add_argument(
         "--lora-alpha",
         type=int,
-        default=16,
-        help="LoRA alpha (positive int, default: 16)",
+        help="LoRA alpha (positive int, fallback: 16)",
     )
     parser.add_argument(
         "--lora-dropout",
         type=float,
-        default=0.0,
-        help="LoRA dropout rate (0.0–1.0, default: 0.0)",
+        help="LoRA dropout rate (0.0–1.0, fallback: 0.0)",
     )
     parser.add_argument("--lora-disable-lm", action="store_true", help="Disable LoRA on LM layers")
     parser.add_argument("--lora-disable-dit", action="store_true", help="Disable LoRA on DiT layers")
