@@ -517,6 +517,44 @@ def test_invalid_prompt_text_and_prompt_file_combination(monkeypatch, tmp_path, 
     assert "Use either --prompt-text or --prompt-file" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("kind", ["directory", "invalid_utf8"])
+def test_unreadable_prompt_file_reports_parser_error(monkeypatch, tmp_path, capsys, kind):
+    audio = tmp_path / "prompt.wav"
+    audio.write_bytes(b"RIFF")
+    prompt = tmp_path / "prompt.txt"
+    if kind == "directory":
+        prompt.mkdir()
+    else:
+        prompt.write_bytes(bytes([0xFF]))
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "voxcpm",
+            "clone",
+            "--text",
+            "hello",
+            "--prompt-audio",
+            str(audio),
+            "--prompt-file",
+            str(prompt),
+            "--output",
+            str(tmp_path / "out.wav"),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "--prompt-file" in err
+    assert str(prompt) in err
+    assert "Traceback" not in err
+    if kind == "invalid_utf8":
+        assert "UTF-8" in err
+
+
 def test_missing_prompt_file_reports_parser_error(monkeypatch, tmp_path, capsys):
     prompt_audio = tmp_path / "prompt.wav"
     prompt_audio.write_bytes(b"RIFF")
