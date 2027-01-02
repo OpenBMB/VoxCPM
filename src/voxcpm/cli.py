@@ -79,7 +79,12 @@ def resolve_prompt_text(args, parser) -> str | None:
 
     if prompt_file:
         prompt_path = require_file_exists(prompt_file, parser, "prompt text file")
-        return prompt_path.read_text(encoding="utf-8").strip()
+        try:
+            return prompt_path.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError:
+            parser.error(f"--prompt-file '{prompt_path}' must be UTF-8 encoded")
+        except OSError as exc:
+            parser.error(f"Cannot read --prompt-file '{prompt_path}': {exc.strerror or exc}")
 
     if prompt_text:
         return prompt_text.strip()
